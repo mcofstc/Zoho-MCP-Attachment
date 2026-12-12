@@ -48,6 +48,8 @@ export function loadConfig(env = process.env) {
     accountsBase: (env.ZOHO_ACCOUNTS_BASE_URL || 'https://accounts.zoho.com').replace(/\/$/, ''),
     apiBase: (env.ZOHO_API_BASE_URL || 'https://www.zohoapis.com').replace(/\/$/, ''),
     // Only files inside these folders can be uploaded (comma separated absolute paths).
+    crmApiBase: (env.ZOHO_CRM_API_BASE_URL || env.ZOHO_API_BASE_URL || 'https://www.zohoapis.com').replace(/\/$/, ''),
+    crmRefreshToken: env.ZOHO_CRM_REFRESH_TOKEN || env.ZOHO_BOOKS_REFRESH_TOKEN || '',
     wdClientId: env.ZOHO_WORKDRIVE_CLIENT_ID || env.ZOHO_BOOKS_CLIENT_ID || '',
     wdClientSecret: env.ZOHO_WORKDRIVE_CLIENT_SECRET || env.ZOHO_BOOKS_CLIENT_SECRET || '',
     wdRefreshToken: env.ZOHO_WORKDRIVE_REFRESH_TOKEN || '',
@@ -62,12 +64,12 @@ export function loadConfig(env = process.env) {
   return cfg;
 }
 
-export function missingConfig(cfg) {
+export function missingConfig(cfg, { org = true } = {}) {
   const m = [];
   if (!cfg.clientId) m.push('ZOHO_BOOKS_CLIENT_ID');
   if (!cfg.clientSecret) m.push('ZOHO_BOOKS_CLIENT_SECRET');
   if (!cfg.refreshToken) m.push('ZOHO_BOOKS_REFRESH_TOKEN');
-  if (!cfg.orgId) m.push('ZOHO_BOOKS_ORG_ID');
+  if (org && !cfg.orgId) m.push('ZOHO_BOOKS_ORG_ID');
   return m;
 }
 
@@ -88,7 +90,7 @@ export class ZohoBooks {
     if (cached && Date.now() < cached.expiresAt - 60_000) return cached.value;
     const wd = kind === 'workdrive';
     const body = new URLSearchParams({
-      refresh_token: wd ? this.cfg.wdRefreshToken : this.cfg.refreshToken,
+      refresh_token: wd ? this.cfg.wdRefreshToken : kind === 'crm' ? this.cfg.crmRefreshToken : this.cfg.refreshToken,
       client_id: wd ? this.cfg.wdClientId : this.cfg.clientId,
       client_secret: wd ? this.cfg.wdClientSecret : this.cfg.clientSecret,
       grant_type: 'refresh_token',
@@ -159,6 +161,42 @@ export class ZohoBooks {
     return { name: a.name, data, mime, ext, source: `workdrive:${fileId}` };
   }
 
+  // ---- Zoho CRM ----------------------------------------------------------------------------
+  // Needs scope ZohoCRM.modules.ALL on the refresh token (or ZOHO_CRM_REFRESH_TOKEN).
+  async crmRequest(method, apiPath, { query = {}, form } = {}) {
+    const url = new URL(`${this.cfg.crmApiBase}/crm/v7${apiPath}`);
+    for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== '') url.searchParams.set(k, String(v));
+    const res = await this.fetch(url, { method, headers: { Authorization: `Zoho-oauthtoken ${await this.#token('crm')}` }, body: form });
+    if (res.status === 204) return {}; // CRM answers "no content" for empty searches/lists
+    const json = await res.json().catch(() => ({}));
+    const item = json.data?.[0];
+    if (!res.ok || (item && item.status === 'error')) {
+      throw new Error(`Zoho CRM ${method} ${apiPath} failed: ${item?.message || json.message || res.status} (${item?.code || json.code || res.status})`);
+    }
+    return json;
+  }
+
+  async crmSearch(module, { word, limit = 25 }) {
+    const m = crmModule(module);
+    const json = await this.crmRequest('GET', `/${m}/search`, { query: { word, per_page: Math.min(Math.max(limit, 1), 200) } });
+    return (json.data || []).slice(0, limit).map((r) => crmSummary(m, r));
+  }
+
+  async crmListAttachments(module, id) {
+    const m = crmModule(module);
+    const json = await this.crmRequest('GET', `/${m}/${encodeURIComponent(id)}/Attachments`, { query: { fields: 'id,File_Name,Size' } });
+    return (json.data || []).map((d) => ({ attachment_id: d.id, file_name: d.File_Name, size: d.Size }));
+  }
+
+  async crmAttach(module, id, { file }) {
+    const m = crmModule(module);
+    const form = new FormData();
+    form.append('file', new Blob([file.data], { type: file.mime }), file.name);
+    const json = await this.crmRequest('POST', `/${m}/${encodeURIComponent(id)}/Attachments`, { form });
+    const item = json.data?.[0] || {};
+    return { file_name: file.name, bytes: file.data.length, attachment_id: item.details?.id, zoho_message: item.message };
+  }
+
   async request(method, apiPath, { query = {}, form } = {}) {
     const url = new URL(`${this.cfg.apiBase}/books/v3${apiPath}`);
     url.searchParams.set('organization_id', this.cfg.orgId);
@@ -212,6 +250,24 @@ export class ZohoBooks {
     const json = await this.request('POST', '/documents', { form });
     return { file_name: file.name, bytes: file.data.length, zoho_message: json.message, documents: json.documents };
   }
+}
+
+export function crmModule(module) {
+  if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(module || '')) throw new Error(`Invalid CRM module "${module}". Use the API name, e.g. Leads, Contacts, Accounts, Deals.`);
+  return module;
+}
+
+export function crmSummary(module, r) {
+  const nameOf = (v) => (v && typeof v === 'object' ? v.name : v);
+  return {
+    module,
+    id: r.id,
+    name: r.Full_Name || nameOf(r.Account_Name) || r.Deal_Name || r.Subject || r.Company || r.Product_Name || r.Vendor_Name || r.Name || '',
+    email: r.Email || '',
+    phone: r.Phone || r.Mobile || '',
+    owner: nameOf(r.Owner) || '',
+    created: r.Created_Time || '',
+  };
 }
 
 export function typeInfo(type) {

@@ -1,6 +1,6 @@
-# Zoho Books Attachments MCP
+# Zoho Attachments MCP (Books + CRM)
 
-Finds Zoho Books transactions and attaches your files (receipts, supplier bills, statements) to them.
+Finds Zoho Books transactions or Zoho CRM records and attaches your files (receipts, supplier bills, contracts, statements) to them.
 Zoho's stock Books MCP has no "attach file to bill / expense / invoice" tool; this fills that gap.
 
 > Unlike the rest of `mco-ai-brain` (read-only v1), this server **writes** to Zoho Books.
@@ -16,11 +16,21 @@ Zoho's stock Books MCP has no "attach file to bill / expense / invoice" tool; th
 | `list_workdrive_files` | List a WorkDrive folder (default: your receipts inbox) |
 | `attach_file` | Attach one WorkDrive file (`workdrive_file_id`) or local file (`file_path`) (skips duplicates by file name, verifies afterwards, `dry_run` available) |
 | `attach_files_batch` | Same for up to 50 files; each item succeeds or fails independently |
+| `find_crm_records` | Search a CRM module (Leads, Contacts, Accounts, Deals, ...) by name, email, phone, company |
+| `list_crm_attachments` | Files already on a CRM record |
+| `attach_file_to_crm` | Attach a WorkDrive or local file to a CRM record (same duplicate check, dry run, verify and processed-folder move) |
 | `upload_to_documents` | Put a file in the Books Documents inbox |
 
 Types: bill, invoice, expense (receipt), creditnote, vendorcredit, estimate, salesorder, purchaseorder
 (confirmed from Zoho docs) and journal, vendorpayment, customerpayment, banktransaction (**not yet confirmed** -
 Zoho returns a clear error if an endpoint does not accept attachments).
+
+## Zoho CRM
+
+Uses the CRM v7 Attachments API with the same refresh token. The token needs the `ZohoCRM.modules.ALL` scope: if you set
+up earlier without it, generate a new code with all four scopes and run `npm run setup` again. `ZOHO_BOOKS_ORG_ID` is not
+needed for CRM tools. CRM records have no accounting date, so a moved WorkDrive file goes to the processed folder for the
+current year. Any module API name works, including custom modules.
 
 ## Safety
 
@@ -36,7 +46,7 @@ Fastest: `npm install && npm run setup` - asks for the Self Client ID, secret an
 gets the refresh token and writes `.env` with your WorkDrive folder ids. The manual steps below do the same by hand.
 
 1. Zoho API Console -> Self Client -> generate a code with scope `ZohoBooks.fullaccess.all`, exchange it for a refresh token.
-   Do it twice, or once with both scopes: `ZohoBooks.fullaccess.all` and `WorkDrive.files.READ,WorkDrive.files.UPDATE`
+   Do it twice, or once with both scopes: `ZohoBooks.fullaccess.all`, `ZohoCRM.modules.ALL` and `WorkDrive.files.READ,WorkDrive.files.UPDATE`
    (WorkDrive needs its own refresh token -> `ZOHO_WORKDRIVE_REFRESH_TOKEN`).
    Folder id: open the inbox folder in WorkDrive; it is the last part of the URL.
 2. `cp .env.example .env`, fill it in (never commit `.env`).
@@ -71,5 +81,5 @@ gets the refresh token and writes `.env` with your WorkDrive folder ids. The man
 ## Tests
 
 `npm test` runs against a local mock of the Zoho API (no network, no real credentials), including the WorkDrive download path.
-Not yet run against live Zoho Books/WorkDrive: do a first attach on a test bill. WorkDrive response
+Not yet run against live Zoho Books/CRM/WorkDrive: do a first attach on a test bill. WorkDrive response
 fields were coded from Zoho's docs; if a listing looks off, check `list_workdrive_files` output first.

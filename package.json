@@ -1,7 +1,7 @@
 {
   "name": "zoho-books-attachments-mcp",
-  "version": "0.1.0",
-  "description": "MCP server that finds Zoho Books transactions and attaches files (receipts, bills, statements) to them.",
+  "version": "0.2.0",
+  "description": "MCP server that attaches files (from WorkDrive or a local folder) to Zoho Books transactions and Zoho CRM records.",
   "type": "module",
   "bin": {
     "zoho-books-attachments-mcp": "src/index.js"

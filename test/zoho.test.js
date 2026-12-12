@@ -4,7 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { ZohoBooks, loadConfig, readAllowedFile } from '../src/zoho.js';
+import { ZohoBooks, loadConfig, readAllowedFile, missingConfig } from '../src/zoho.js';
 
 async function startMock() {
   const state = { docs: [], uploads: [] };
@@ -91,5 +91,50 @@ test('search, attach, dedupe, and path guard', async () => {
     await assert.rejects(z.downloadWorkDriveFile('exe'), /not allowed/);
     // API error surfaces
     await assert.rejects(z.get('bill', '999'), /not found/);
+  } finally { server.close(); }
+});
+
+test('CRM: search, list, attach with a duplicate check', async () => {
+  const uploads = []; const docs = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks = []; for await (const c of req) chunks.push(c);
+    const body = Buffer.concat(chunks).toString('latin1');
+    const u = new URL(req.url, 'http://x');
+    const send = (o, s = 200) => { res.writeHead(s, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (u.pathname === '/oauth/v2/token') return send({ access_token: 'tok', expires_in: 3600 });
+    assert.match(req.headers.authorization, /^Zoho-oauthtoken tok/);
+    if (u.pathname === '/crm/v7/Contacts/search') {
+      if (u.searchParams.get('word') === 'nobody') { res.writeHead(204); return res.end(); }
+      return send({ data: [{ id: 'c1', Full_Name: 'Ann Lee', Email: 'ann@x.com', Account_Name: { name: 'Acme' }, Owner: { name: 'Angelo' } }] });
+    }
+    if (req.method === 'GET' && u.pathname === '/crm/v7/Contacts/c1/Attachments') {
+      assert.equal(u.searchParams.get('fields'), 'id,File_Name,Size');
+      return docs.length ? send({ data: docs }) : (res.writeHead(204), res.end());
+    }
+    if (req.method === 'POST' && u.pathname === '/crm/v7/Contacts/c1/Attachments') {
+      uploads.push(body); docs.push({ id: 'a1', File_Name: /filename="([^"]+)"/.exec(body)[1], Size: 5 });
+      return send({ data: [{ code: 'SUCCESS', status: 'success', message: 'attachment uploaded successfully', details: { id: 'a1' } }] });
+    }
+    return send({ data: [{ code: 'INVALID_DATA', status: 'error', message: 'invalid record' }] }, 400);
+  });
+  await new Promise((r) => server.listen(0, r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'crm-'));
+  await fs.writeFile(path.join(dir, 'contract.pdf'), '%PDF-crm');
+  const cfg = loadConfig({ ZOHO_BOOKS_CLIENT_ID: 'a', ZOHO_BOOKS_CLIENT_SECRET: 'b', ZOHO_BOOKS_REFRESH_TOKEN: 'c', ZOHO_ACCOUNTS_BASE_URL: base, ZOHO_API_BASE_URL: base, ZOHO_ATTACH_ROOTS: dir });
+  const z = new ZohoBooks(cfg);
+  try {
+    assert.deepEqual(missingConfig(cfg, { org: false }), []); // CRM does not need a Books org id
+    const hits = await z.crmSearch('Contacts', { word: 'Ann' });
+    assert.equal(hits[0].name, 'Ann Lee');
+    assert.equal(hits[0].owner, 'Angelo');
+    assert.deepEqual(await z.crmSearch('Contacts', { word: 'nobody' }), []);
+    assert.deepEqual(await z.crmListAttachments('Contacts', 'c1'), []); // 204 -> empty
+    const r = await z.crmAttach('Contacts', 'c1', { file: await readAllowedFile(cfg, path.join(dir, 'contract.pdf')) });
+    assert.equal(r.attachment_id, 'a1');
+    assert.match(uploads[0], /name="file"; filename="contract.pdf"/);
+    assert.equal((await z.crmListAttachments('Contacts', 'c1'))[0].file_name, 'contract.pdf');
+    await assert.rejects(z.crmListAttachments('Contacts; DROP', 'c1'), /Invalid CRM module/);
+    await assert.rejects(z.crmListAttachments('Leads', 'zz'), /invalid record/);
   } finally { server.close(); }
 });

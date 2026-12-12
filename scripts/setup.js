@@ -18,12 +18,12 @@ const ask = (q, { secret = false, def = '' } = {}) => new Promise((res) => {
   muted = secret;
 });
 
-console.log('\nZoho Books attachments MCP - setup\n');
+console.log('\nZoho Books + CRM attachments MCP - setup\n');
 if (fs.existsSync(envPath) && (await ask('.env already exists. Overwrite? (yes/no)', { def: 'no' })) !== 'yes') {
   console.log('Left .env untouched.'); process.exit(0);
 }
 console.log('In https://api-console.zoho.com -> Self Client -> Generate Code, use scope:');
-console.log('  ZohoBooks.fullaccess.all,WorkDrive.files.READ,WorkDrive.files.UPDATE   (10 minutes)\n');
+console.log('  ZohoBooks.fullaccess.all,ZohoCRM.modules.ALL,WorkDrive.files.READ,WorkDrive.files.UPDATE   (10 minutes)\n');
 
 const accounts = await ask('Zoho accounts URL', { def: 'https://accounts.zoho.com' });
 const clientId = await ask('Client ID');

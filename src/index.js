@@ -8,12 +8,12 @@ const cfg = loadConfig();
 const zoho = new ZohoBooks(cfg);
 const typeEnum = z.enum(Object.keys(TYPES));
 
-const server = new McpServer({ name: 'zoho-books-attachments', version: '0.1.0' });
+const server = new McpServer({ name: 'zoho-attachments', version: '0.2.0' });
 
 const ok = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
 const fail = (e) => ({ isError: true, content: [{ type: 'text', text: String(e.message || e) }] });
-const guard = (fn) => async (args) => {
-  const missing = missingConfig(cfg);
+const guard = (fn, opts) => async (args) => {
+  const missing = missingConfig(cfg, opts);
   if (missing.length) return fail(`Not configured. Set: ${missing.join(', ')}`);
   try { return ok(await fn(args)); } catch (e) { return fail(e); }
 };
@@ -111,6 +111,51 @@ server.registerTool('attach_files_batch', {
   }
   return results;
 }));
+
+// ---- Zoho CRM ------------------------------------------------------------------------------
+const crmModuleArg = z.string().describe('CRM module API name, e.g. Leads, Contacts, Accounts, Deals');
+
+server.registerTool('find_crm_records', {
+  description: 'Search Zoho CRM records in one module by a word (name, email, phone, company) so you can pick the right id to attach a file to.',
+  inputSchema: { module: crmModuleArg, word: z.string().min(2), limit: z.number().int().min(1).max(100).default(25) },
+}, guard(({ module, word, limit }) => zoho.crmSearch(module, { word, limit }), { org: false }));
+
+server.registerTool('list_crm_attachments', {
+  description: 'Show the files already attached to a Zoho CRM record.',
+  inputSchema: { module: crmModuleArg, record_id: z.string() },
+}, guard(({ module, record_id }) => zoho.crmListAttachments(module, record_id), { org: false }));
+
+async function attachToCrm({ module, record_id, file_path, workdrive_file_id, dry_run, move_to_processed }) {
+  const file = await loadFile({ file_path, workdrive_file_id });
+  const existing = await zoho.crmListAttachments(module, record_id);
+  if (existing.some((d) => d.file_name === file.name)) return { status: 'skipped_already_attached', module, record_id, file_name: file.name };
+  if (dry_run) return { status: 'dry_run_would_attach', module, record_id, file_name: file.name, source: file.source };
+  const res = await zoho.crmAttach(module, record_id, { file });
+  const after = await zoho.crmListAttachments(module, record_id);
+  const confirmed = after.some((d) => d.file_name === file.name);
+  const out = { status: confirmed ? 'attached' : 'uploaded_but_not_confirmed', module, record_id, source: file.source, ...res, attachments_now: after.length };
+  // CRM records have no accounting date, so the processed folder is chosen by the current year.
+  if (confirmed && workdrive_file_id && move_to_processed) {
+    const folderId = zoho.processedFolderFor(new Date().toISOString());
+    if (!folderId) out.workdrive = { status: 'move_skipped', reason: `No processed folder configured for ${new Date().getFullYear()}` };
+    else {
+      try { out.workdrive = { status: 'moved_to_processed', ...(await zoho.moveWorkDriveFile(workdrive_file_id, folderId)) }; }
+      catch (e) { out.workdrive = { status: 'move_failed', error: e.message }; }
+    }
+  }
+  return out;
+}
+
+server.registerTool('attach_file_to_crm', {
+  description: 'Attach one file (WorkDrive file or local file) to a Zoho CRM record (lead, contact, account, deal, ...). Skips if a file with the same name is already attached. Use dry_run first; confirm the record with find_crm_records. A WorkDrive original is moved (never deleted) to the processed folder only after CRM confirms the attachment.',
+  inputSchema: {
+    module: crmModuleArg,
+    record_id: z.string(),
+    ...source.shape,
+    dry_run: z.boolean().default(false),
+    move_to_processed: z.boolean().default(true),
+  },
+}, guard((a) => attachToCrm(a), { org: false }));
 
 server.registerTool('upload_to_documents', {
   description: 'Upload a file (WorkDrive or local) to the Zoho Books Documents inbox (not linked to a transaction yet).',
