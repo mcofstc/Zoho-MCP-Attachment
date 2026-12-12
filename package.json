@@ -1,0 +1,19 @@
+{
+  "name": "zoho-books-attachments-mcp",
+  "version": "0.1.0",
+  "description": "MCP server that finds Zoho Books transactions and attaches files (receipts, bills, statements) to them.",
+  "type": "module",
+  "bin": {
+    "zoho-books-attachments-mcp": "src/index.js"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test \"test/*.test.js\"",
+    "setup": "node scripts/setup.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^3.25.0"
+  },
+  "license": "MIT"
+}
